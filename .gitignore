@@ -1,0 +1,26 @@
+# Xcode / XcodeGen
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.moved-aside
+
+# Firebase secrets — every developer/environment gets its own from the
+# Firebase console. Never commit a real one.
+GoogleService-Info.plist
+GolfBetApp/Resources/GoogleService-Info.plist
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# macOS
+.DS_Store
+
+# Fastlane / CI artifacts, if added later
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
