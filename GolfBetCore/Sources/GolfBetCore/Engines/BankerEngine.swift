@@ -18,9 +18,14 @@ public struct BankerPress: Codable, Hashable, Sendable {
 }
 
 public struct BankerConfig: Codable, Hashable, Sendable {
-    /// Rotation order the banker role passes through, one hole at a time
-    /// (wraps around for rounds longer than the player count).
+    /// Every player who takes a turn banking. Who actually banks a given
+    /// hole is *not* a fixed rotation through this list — see
+    /// `BankerEngine.bankerSequence`.
     public var playerOrder: [String]
+    /// Who banks hole 1, chosen manually (there's no previous hole to base
+    /// it on). Falls back to `playerOrder.first` if unset. Every hole
+    /// after that is determined by the previous hole's outright low score.
+    public var firstHoleBankerID: String?
     /// Floor every price is clamped to, agreed before the round starts.
     public var minimumBet: Double
     /// Each golfer's own price for their match against the banker on a
@@ -42,6 +47,7 @@ public struct BankerConfig: Codable, Hashable, Sendable {
 
     public init(
         playerOrder: [String],
+        firstHoleBankerID: String? = nil,
         minimumBet: Double = 1,
         holeBets: [String: Double] = [:],
         holeMaxBets: [String: Double] = [:],
@@ -50,6 +56,7 @@ public struct BankerConfig: Codable, Hashable, Sendable {
         presses: [BankerPress] = []
     ) {
         self.playerOrder = playerOrder
+        self.firstHoleBankerID = firstHoleBankerID
         self.minimumBet = minimumBet
         self.holeBets = holeBets
         self.holeMaxBets = holeMaxBets
@@ -96,20 +103,57 @@ public struct BankerResult: Sendable {
     public var payouts: [PlayerMoneyResult]
 }
 
-/// Banker: one player banks each hole (rotating through the group) and
-/// plays a separate 1-on-1 match against every other player for that hole.
-/// Each match is priced per hole — the golfer sets their own price (never
-/// below the round's minimum bet) and the banker can propose a ceiling for
-/// the hole. Either side can press their specific match to double it; if
-/// both press it quadruples, and the banker's own press always applies on
-/// top of their own cap. A birdie or better by either player in the match
-/// can also auto-double it.
+/// Banker: one player banks each hole and plays a separate 1-on-1 match
+/// against every other player for that hole. Each match is priced per
+/// hole — the golfer sets their own price (never below the round's
+/// minimum bet) and the banker can propose a ceiling for the hole. Either
+/// side can press their specific match to double it; if both press it
+/// quadruples, and the banker's own press always applies on top of their
+/// own cap. A birdie or better by either player in the match can also
+/// auto-double it.
 ///
 /// When `useNetScore` is on, strokes are allocated match-play style: only
 /// the *difference* between the banker's and that specific opponent's
 /// course handicap matters for their head-to-head match, not either
 /// player's absolute handicap (see `matchPlayStrokes`).
 public enum BankerEngine {
+    /// Who banks each hole. Hole 1 is `config.firstHoleBankerID` (or the
+    /// first player, if that was never set — there's no previous hole to
+    /// derive it from). After that, the banker for a hole is whoever had
+    /// the single lowest gross score on the *previous* hole. A tie leaves
+    /// the banker unchanged — that holds whether or not the outgoing
+    /// banker was one of the tied players: if they were, they keep the
+    /// role outright; if they weren't, the role still doesn't transfer to
+    /// anyone in the tie (nobody in it beat the reigning banker's
+    /// standing), so it reverts to whoever last won a hole outright.
+    /// Those are the same outcome, so a tie simply never changes the
+    /// banker. Only includes holes that can currently be determined —
+    /// stops once it reaches a hole whose previous hole isn't fully
+    /// scored yet.
+    public static func bankerSequence(context: RoundContext, config: BankerConfig) -> [Int: String] {
+        guard !config.playerOrder.isEmpty else { return [:] }
+        let holeNumbers = context.course.holes.map(\.number).sorted()
+        guard let firstHole = holeNumbers.first else { return [:] }
+
+        var result: [Int: String] = [:]
+        var current = config.firstHoleBankerID ?? config.playerOrder[0]
+        result[firstHole] = current
+
+        let complete = Set(context.completeHoles(for: config.playerOrder))
+        for hole in holeNumbers where hole > firstHole {
+            let previous = hole - 1
+            guard complete.contains(previous) else { break }
+            let scores = config.playerOrder.map { (id: $0, score: context.grossStrokes(player: $0, hole: previous)!) }
+            let minScore = scores.map(\.score).min()!
+            let lowest = scores.filter { $0.score == minScore }
+            if lowest.count == 1 {
+                current = lowest[0].id
+            }
+            result[hole] = current
+        }
+        return result
+    }
+
     public static func compute(context: RoundContext, config: BankerConfig) -> BankerResult {
         guard config.playerOrder.count >= 2 else {
             return BankerResult(holeResults: [], payouts: config.playerOrder.map { PlayerMoneyResult(playerID: $0, amount: 0) })
@@ -118,6 +162,7 @@ public enum BankerEngine {
         var net: [String: Double] = Dictionary(uniqueKeysWithValues: config.playerOrder.map { ($0, 0) })
         var holeResults: [BankerHoleResult] = []
         let completeHoles = context.completeHoles(for: config.playerOrder)
+        let bankerByHole = bankerSequence(context: context, config: config)
 
         func matchScore(_ playerID: String, against opponentID: String, hole: Int) -> Int? {
             guard let gross = context.grossStrokes(player: playerID, hole: hole) else { return nil }
@@ -150,8 +195,7 @@ public enum BankerEngine {
         }
 
         for hole in completeHoles {
-            let bankerIndex = (hole - 1) % config.playerOrder.count
-            let banker = config.playerOrder[bankerIndex]
+            guard let banker = bankerByHole[hole] else { continue }
             let opponents = config.playerOrder.filter { $0 != banker }
 
             var outcomes: [BankerHoleOutcome] = []

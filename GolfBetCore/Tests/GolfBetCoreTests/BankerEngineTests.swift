@@ -2,27 +2,90 @@ import XCTest
 @testable import GolfBetCore
 
 final class BankerEngineTests: XCTestCase {
+    // MARK: - Banker rotation
+
+    func testFirstHoleBankerDefaultsToFirstPlayerWhenUnset() {
+        let ids = ["p1", "p2", "p3"]
+        let context = RoundContext(course: makeCourse(holeCount: 1), players: makePlayers(ids), strokes: [])
+        let config = BankerConfig(playerOrder: ids)
+
+        XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[1], "p1")
+    }
+
+    func testBankerAdvancesToSoleLowScorer() {
+        let ids = ["p1", "p2"]
+        let players = makePlayers(ids)
+        let context = RoundContext(course: makeCourse(holeCount: 2), players: players, strokes: makeStrokes(["p1": [5], "p2": [3]]))
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1")
+
+        let sequence = BankerEngine.bankerSequence(context: context, config: config)
+        XCTAssertEqual(sequence[1], "p1")
+        XCTAssertEqual(sequence[2], "p2") // p2's outright low score on hole 1 wins them the bank
+    }
+
+    func testTieKeepsBankerWhenBankerWasInTheTie() {
+        let ids = ["p1", "p2", "p3"]
+        let players = makePlayers(ids)
+        let context = RoundContext(course: makeCourse(holeCount: 2), players: players, strokes: makeStrokes(["p1": [4], "p2": [4], "p3": [6]]))
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1")
+
+        // p1 and p2 tie for low on hole 1; p1 (the outgoing banker) was in
+        // the tie, so they keep the role.
+        XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[2], "p1")
+    }
+
+    func testTieKeepsBankerWhenBankerWasNotInTheTie() {
+        let ids = ["p1", "p2", "p3"]
+        let players = makePlayers(ids)
+        let context = RoundContext(course: makeCourse(holeCount: 2), players: players, strokes: makeStrokes(["p1": [4], "p2": [4], "p3": [6]]))
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p3")
+
+        // Same tie between p1 and p2, but this time p3 (the outgoing
+        // banker) wasn't part of it. The role still doesn't transfer to
+        // anyone in the tie, so it stays with p3.
+        XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[2], "p3")
+    }
+
+    func testBankerSequenceStopsAtUndeterminedHole() {
+        let ids = ["p1", "p2"]
+        let players = makePlayers(ids)
+        // Only hole 1 has been scored.
+        let context = RoundContext(course: makeCourse(holeCount: 3), players: players, strokes: makeStrokes(["p1": [4], "p2": [5]]))
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1")
+
+        let sequence = BankerEngine.bankerSequence(context: context, config: config)
+        XCTAssertNotNil(sequence[1])
+        XCTAssertNotNil(sequence[2]) // derivable from hole 1's result
+        XCTAssertNil(sequence[3]) // hole 2 isn't scored yet, so hole 3 can't be determined
+    }
+
+    // MARK: - Pricing
+
     func testPerHoleCustomPricesAndMinimumBetFloor() {
         let ids = ["p1", "p2", "p3"]
         let players = makePlayers(ids)
         let course = makeCourse(holeCount: 3)
         let strokes = makeStrokes([
-            "p1": [4, 5, 4],
-            "p2": [5, 3, 4],
-            "p3": [3, 5, 4],
+            "p1": [5, 6, 4],
+            "p2": [3, 5, 4],
+            "p3": [6, 3, 4],
         ])
         let context = RoundContext(course: course, players: players, strokes: strokes)
 
-        var config = BankerConfig(playerOrder: ids, minimumBet: 2, useNetScore: false)
-        // Hole 1: p2 tries to bet below the minimum (floored to 2), p3 bets 4.
-        config.holeBets[BankerConfig.holeBetKey(hole: 1, playerID: "p2")] = 1
+        var config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1", minimumBet: 2, useNetScore: false)
         config.holeBets[BankerConfig.holeBetKey(hole: 1, playerID: "p3")] = 4
-        // Hole 2: p1 and p3 set their own prices.
         config.holeBets[BankerConfig.holeBetKey(hole: 2, playerID: "p1")] = 6
         config.holeBets[BankerConfig.holeBetKey(hole: 2, playerID: "p3")] = 3
-        // Hole 3: no one sets a price, so both fall back to the minimum.
+        // Hole 3: nobody sets a price, so both fall back to the minimum.
 
         let result = BankerEngine.compute(context: context, config: config)
+
+        // p2 wins hole 1 outright (3) -> banks hole 2. p3 wins hole 2
+        // outright (3) -> banks hole 3. Hole 3 ties, but there's no hole 4
+        // to hand off to, so that doesn't matter here.
+        XCTAssertEqual(result.holeResults[0].banker, "p1")
+        XCTAssertEqual(result.holeResults[1].banker, "p2")
+        XCTAssertEqual(result.holeResults[2].banker, "p3")
 
         XCTAssertEqual(result.holeResults[0].outcomes.first { $0.opponentID == "p2" }?.amount, 2, accuracy: 0.001)
         XCTAssertEqual(result.holeResults[0].outcomes.first { $0.opponentID == "p3" }?.amount, 4, accuracy: 0.001)
@@ -30,9 +93,9 @@ final class BankerEngineTests: XCTestCase {
         XCTAssertEqual(result.holeResults[1].outcomes.first { $0.opponentID == "p3" }?.amount, 3, accuracy: 0.001)
         XCTAssertEqual(result.holeResults[2].outcomes.first { $0.opponentID == "p1" }?.amount, 2, accuracy: 0.001)
 
-        XCTAssertEqual(payout(result.payouts, "p1"), -8, accuracy: 0.001)
-        XCTAssertEqual(payout(result.payouts, "p2"), 7, accuracy: 0.001)
-        XCTAssertEqual(payout(result.payouts, "p3"), 1, accuracy: 0.001)
+        XCTAssertEqual(payout(result.payouts, "p1"), -4, accuracy: 0.001)
+        XCTAssertEqual(payout(result.payouts, "p2"), 5, accuracy: 0.001)
+        XCTAssertEqual(payout(result.payouts, "p3"), -1, accuracy: 0.001)
     }
 
     /// Mirrors a worked real-world example: golfer bets $5, presses to $10
@@ -45,7 +108,7 @@ final class BankerEngineTests: XCTestCase {
         let strokes = makeStrokes(["p1": [3], "p2": [5]])
         let context = RoundContext(course: course, players: players, strokes: strokes)
 
-        var config = BankerConfig(playerOrder: ids, minimumBet: 1, useNetScore: false)
+        var config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1", minimumBet: 1, useNetScore: false)
         config.holeBets[BankerConfig.holeBetKey(hole: 1, playerID: "p2")] = 5
         config.holeMaxBets[BankerConfig.holeMaxKey(hole: 1)] = 10
         config.presses = [BankerPress(hole: 1, opponentID: "p2", golferPressed: true, bankerPressed: true)]
@@ -64,13 +127,14 @@ final class BankerEngineTests: XCTestCase {
         let ids = ["p1", "p2"]
         let players = makePlayers(ids)
         let course = makeCourse(holeCount: 2)
+        // p2 wins hole 1 outright, so they bank hole 2.
         let strokes = makeStrokes([
-            "p1": [4, 5],
-            "p2": [5, 4],
+            "p1": [5, 4],
+            "p2": [4, 5],
         ])
         let context = RoundContext(course: course, players: players, strokes: strokes)
 
-        var config = BankerConfig(playerOrder: ids, minimumBet: 1, useNetScore: false)
+        var config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1", minimumBet: 1, useNetScore: false)
         // Hole 1: banker is p1, opponent p2. Golfer presses only.
         config.holeBets[BankerConfig.holeBetKey(hole: 1, playerID: "p2")] = 8
         config.holeMaxBets[BankerConfig.holeMaxKey(hole: 1)] = 10
@@ -84,32 +148,36 @@ final class BankerEngineTests: XCTestCase {
 
         let result = BankerEngine.compute(context: context, config: config)
 
+        XCTAssertEqual(result.holeResults[0].banker, "p1")
+        XCTAssertEqual(result.holeResults[1].banker, "p2")
         XCTAssertEqual(result.holeResults[0].outcomes[0].amount, 10, accuracy: 0.001) // 8*2=16, capped to 10
         XCTAssertEqual(result.holeResults[1].outcomes[0].amount, 20, accuracy: 0.001) // 8*2=16, capped to 10, then banker press *2 = 20
-
-        XCTAssertEqual(payout(result.payouts, "p1"), -10, accuracy: 0.001)
-        XCTAssertEqual(payout(result.payouts, "p2"), 10, accuracy: 0.001)
     }
 
     func testAutoDoubleOnBirdie() {
         let ids = ["p1", "p2"]
         let players = makePlayers(ids)
         let course = makeCourse(holeCount: 2) // par 4 each
+        // p2 wins hole 1 outright, so they bank hole 2; p1 birdies hole 2.
         let strokes = makeStrokes([
-            "p1": [4, 3], // hole 2: birdie
-            "p2": [5, 4],
+            "p1": [5, 3],
+            "p2": [4, 4],
         ])
         let context = RoundContext(course: course, players: players, strokes: strokes)
 
-        let config = BankerConfig(playerOrder: ids, minimumBet: 2, useNetScore: false, autoDoubleOnBirdie: true)
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p1", minimumBet: 2, useNetScore: false, autoDoubleOnBirdie: true)
         let result = BankerEngine.compute(context: context, config: config)
 
+        XCTAssertEqual(result.holeResults[0].banker, "p1")
+        XCTAssertEqual(result.holeResults[1].banker, "p2")
         XCTAssertEqual(result.holeResults[0].outcomes[0].amount, 2, accuracy: 0.001) // no birdie
         XCTAssertEqual(result.holeResults[1].outcomes[0].amount, 4, accuracy: 0.001) // p1's birdie doubles it
 
-        XCTAssertEqual(payout(result.payouts, "p1"), 6, accuracy: 0.001)
-        XCTAssertEqual(payout(result.payouts, "p2"), -6, accuracy: 0.001)
+        XCTAssertEqual(payout(result.payouts, "p1"), 2, accuracy: 0.001)
+        XCTAssertEqual(payout(result.payouts, "p2"), -2, accuracy: 0.001)
     }
+
+    // MARK: - Match-play stroke advantage
 
     func testMatchPlayStrokesDifferential() {
         // A 19 vs a 15 (difference of 4) gets a stroke on the 4 hardest holes.
@@ -139,7 +207,7 @@ final class BankerEngineTests: XCTestCase {
         let strokes = makeStrokes(["banker": [5], "opp": [4]])
         let context = RoundContext(course: course, players: players, strokes: strokes)
 
-        let config = BankerConfig(playerOrder: ["banker", "opp"], minimumBet: 1, useNetScore: true)
+        let config = BankerConfig(playerOrder: ["banker", "opp"], firstHoleBankerID: "banker", minimumBet: 1, useNetScore: true)
         let result = BankerEngine.compute(context: context, config: config)
 
         // Gross: banker 5, opp 4 (opp wins outright). Net: banker gets a

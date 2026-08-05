@@ -103,29 +103,66 @@ struct BankerHoleCard: View {
     let roundID: String
     @ObservedObject var roundService: RoundService
 
-    private var banker: String { config.playerOrder[(hole - 1) % config.playerOrder.count] }
-    private var opponents: [String] { config.playerOrder.filter { $0 != banker } }
+    /// Who banks each hole that can currently be determined — hole 1 is
+    /// whoever was picked, later holes are whoever won the previous hole
+    /// outright. `nil` for a hole whose previous hole isn't fully scored
+    /// yet, so there's nothing to determine it from.
+    private var banker: String? {
+        BankerEngine.bankerSequence(context: round.roundContext, config: config)[hole]
+    }
     private var holeStrokeIndex: Int? { round.holes.first { $0.number == hole }?.strokeIndex }
+
+    private func opponents(for banker: String) -> [String] {
+        config.playerOrder.filter { $0 != banker }
+    }
 
     /// Is every opponent's match on this hole currently banker-pressed?
     /// The banker press is a single action against the whole field, so it
     /// reads (and sets) as one on/off state across every match at once,
     /// rather than per opponent like the golfer's own press.
-    private var isBankerPressed: Bool {
-        !opponents.isEmpty && opponents.allSatisfy { opponent in
+    private func isBankerPressed(banker: String) -> Bool {
+        let opps = opponents(for: banker)
+        return !opps.isEmpty && opps.allSatisfy { opponent in
             config.presses.first { $0.hole == hole && $0.opponentID == opponent }?.bankerPressed ?? false
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+            header
+            if let banker {
+                ForEach(opponents(for: banker), id: \.self) { opponent in
+                    opponentRow(opponent, banker: banker)
+                }
+            }
+        }
+        .cardBackground()
+    }
+
+    @ViewBuilder
+    private var header: some View {
+        HStack(spacing: 8) {
+            if hole == 1 {
+                Picker("Banker", selection: firstHoleBankerBinding()) {
+                    ForEach(config.playerOrder, id: \.self) { pid in
+                        Text(round.playerName(for: pid)).tag(pid)
+                    }
+                }
+                .pickerStyle(.menu)
+                .font(.headline)
+            } else if let banker {
                 Label("Banker: \(round.playerName(for: banker))", systemImage: "dollarsign.circle.fill")
                     .font(.headline)
-                Spacer()
-                Button("Banker Press") { toggleBankerPress() }
+            } else {
+                Text("Banker: not determined yet — finish hole \(hole - 1) first")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let banker {
+                Button("Banker Press") { toggleBankerPress(banker: banker) }
                     .buttonStyle(.bordered)
-                    .tint(isBankerPressed ? .red : .secondary)
+                    .tint(isBankerPressed(banker: banker) ? .red : .secondary)
                     .font(.caption)
                 HStack(spacing: 4) {
                     Text("Max").font(.caption).foregroundStyle(.secondary)
@@ -137,11 +174,7 @@ struct BankerHoleCard: View {
                         .font(.caption)
                 }
             }
-            ForEach(opponents, id: \.self) { opponent in
-                opponentRow(opponent)
-            }
         }
-        .cardBackground()
     }
 
     /// One quick-update line per opponent: name (+ a pop indicator if
@@ -149,10 +182,10 @@ struct BankerHoleCard: View {
     /// for this hole, and a press button for just their own match — the
     /// banker's press (which doubles everyone at once) lives in the
     /// header above instead.
-    private func opponentRow(_ opponent: String) -> some View {
+    private func opponentRow(_ opponent: String, banker: String) -> some View {
         let golferPressed = config.presses.first { $0.hole == hole && $0.opponentID == opponent }?.golferPressed ?? false
         return HStack(spacing: 8) {
-            strokeBadge(for: opponent)
+            strokeBadge(banker: banker, opponent: opponent)
             Text(round.playerName(for: opponent))
                 .lineLimit(1)
             Spacer()
@@ -169,7 +202,7 @@ struct BankerHoleCard: View {
     }
 
     @ViewBuilder
-    private func strokeBadge(for opponent: String) -> some View {
+    private func strokeBadge(banker: String, opponent: String) -> some View {
         if config.useNetScore, let strokeIndex = holeStrokeIndex,
            let bankerPlayer = round.players.first(where: { $0.id == banker }),
            let opponentPlayer = round.players.first(where: { $0.id == opponent }),
@@ -180,6 +213,17 @@ struct BankerHoleCard: View {
                 Text("B+1").font(.caption2.bold()).foregroundStyle(.pink)
             }
         }
+    }
+
+    private func firstHoleBankerBinding() -> Binding<String> {
+        Binding(
+            get: { config.firstHoleBankerID ?? config.playerOrder.first ?? "" },
+            set: { newValue in
+                var newConfig = config
+                newConfig.firstHoleBankerID = newValue
+                push(newConfig)
+            }
+        )
     }
 
     private func maxBetBinding() -> Binding<Double> {
@@ -224,10 +268,10 @@ struct BankerHoleCard: View {
     }
 
     /// Doubles (or un-doubles) every opponent's match on this hole at once.
-    private func toggleBankerPress() {
+    private func toggleBankerPress(banker: String) {
         var newConfig = config
-        let turningOn = !isBankerPressed
-        for opponent in opponents {
+        let turningOn = !isBankerPressed(banker: banker)
+        for opponent in opponents(for: banker) {
             let idx = pressIndex(&newConfig, opponent: opponent)
             newConfig.presses[idx].bankerPressed = turningOn
         }

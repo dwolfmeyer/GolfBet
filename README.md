@@ -141,9 +141,13 @@ throughout:
   order; the wolf picks a partner (2v2, best ball) or goes lone wolf
   (1 vs. best ball of the other 3, for a configurable multiplier). Money
   moves pairwise between every winner and loser on the hole.
-- **Banker** — the banker role rotates every hole; the banker plays a
-  separate 1-on-1 match against each other player that hole, so they can
-  win against one opponent and lose to another on the same hole. Pricing
+- **Banker** — hole 1's banker is picked by hand (a dropdown right on that
+  hole's scorecard card); every hole after that, the bank passes to
+  whoever had the single outright lowest score on the *previous* hole. A
+  tie never changes the banker — that holds whether the outgoing banker
+  was in the tie or not. The banker plays a separate 1-on-1 match against
+  each other player that hole, so they can win against one opponent and
+  lose to another on the same hole. Pricing
   is per hole, not fixed for the round: each golfer sets their own price
   for their match that hole (never below the round's agreed minimum bet),
   and the banker can propose a max for the hole. Either side of a match
