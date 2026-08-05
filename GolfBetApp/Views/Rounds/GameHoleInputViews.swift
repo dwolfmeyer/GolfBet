@@ -107,18 +107,32 @@ struct BankerHoleCard: View {
     private var opponents: [String] { config.playerOrder.filter { $0 != banker } }
     private var holeStrokeIndex: Int? { round.holes.first { $0.number == hole }?.strokeIndex }
 
+    /// Is every opponent's match on this hole currently banker-pressed?
+    /// The banker press is a single action against the whole field, so it
+    /// reads (and sets) as one on/off state across every match at once,
+    /// rather than per opponent like the golfer's own press.
+    private var isBankerPressed: Bool {
+        !opponents.isEmpty && opponents.allSatisfy { opponent in
+            config.presses.first { $0.hole == hole && $0.opponentID == opponent }?.bankerPressed ?? false
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 8) {
                 Label("Banker: \(round.playerName(for: banker))", systemImage: "dollarsign.circle.fill")
                     .font(.headline)
                 Spacer()
+                Button("Banker Press") { toggleBankerPress() }
+                    .buttonStyle(.bordered)
+                    .tint(isBankerPressed ? .red : .secondary)
+                    .font(.caption)
                 HStack(spacing: 4) {
                     Text("Max").font(.caption).foregroundStyle(.secondary)
                     TextField("0", value: maxBetBinding(), format: .number)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.trailing)
-                        .frame(width: 40)
+                        .frame(width: 50)
                         .textFieldStyle(.roundedBorder)
                         .font(.caption)
                 }
@@ -130,13 +144,13 @@ struct BankerHoleCard: View {
         .cardBackground()
     }
 
-    /// One quick-update line per opponent: name (+ a pop dot if either
-    /// player gets a match-play stroke here), their editable bet for this
-    /// hole, and a press button that cycles none -> golfer press (2x) ->
-    /// both pressed (4x) -> none.
+    /// One quick-update line per opponent: name (+ a pop indicator if
+    /// either player gets a match-play stroke here), their editable bet
+    /// for this hole, and a press button for just their own match — the
+    /// banker's press (which doubles everyone at once) lives in the
+    /// header above instead.
     private func opponentRow(_ opponent: String) -> some View {
-        let press = config.presses.first { $0.hole == hole && $0.opponentID == opponent }
-        let state = pressState(press)
+        let golferPressed = config.presses.first { $0.hole == hole && $0.opponentID == opponent }?.golferPressed ?? false
         return HStack(spacing: 8) {
             strokeBadge(for: opponent)
             Text(round.playerName(for: opponent))
@@ -145,11 +159,11 @@ struct BankerHoleCard: View {
             TextField("", value: betBinding(for: opponent), format: .number)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
-                .frame(width: 46)
+                .frame(width: 50)
                 .textFieldStyle(.roundedBorder)
-            Button(state.label) { cyclePress(opponent: opponent) }
+            Button("Press") { toggleGolferPress(opponent: opponent) }
                 .buttonStyle(.bordered)
-                .tint(state.tint)
+                .tint(golferPressed ? .orange : .secondary)
                 .font(.caption)
         }
     }
@@ -166,32 +180,6 @@ struct BankerHoleCard: View {
                 Text("B+1").font(.caption2.bold()).foregroundStyle(.pink)
             }
         }
-    }
-
-    private enum PressState {
-        case none, golfer, both
-
-        var label: String {
-            switch self {
-            case .none: return "Press"
-            case .golfer: return "2x"
-            case .both: return "4x"
-            }
-        }
-        var tint: Color {
-            switch self {
-            case .none: return .secondary
-            case .golfer: return .orange
-            case .both: return .red
-            }
-        }
-    }
-
-    private func pressState(_ press: BankerPress?) -> PressState {
-        guard let press else { return .none }
-        if press.golferPressed && press.bankerPressed { return .both }
-        if press.golferPressed || press.bankerPressed { return .golfer }
-        return .none
     }
 
     private func maxBetBinding() -> Binding<Double> {
@@ -220,19 +208,28 @@ struct BankerHoleCard: View {
         )
     }
 
-    private func cyclePress(opponent: String) {
-        var newConfig = config
+    private func pressIndex(_ newConfig: inout BankerConfig, opponent: String) -> Int {
         if let idx = newConfig.presses.firstIndex(where: { $0.hole == hole && $0.opponentID == opponent }) {
-            switch pressState(newConfig.presses[idx]) {
-            case .none:
-                newConfig.presses[idx].golferPressed = true
-            case .golfer:
-                newConfig.presses[idx].bankerPressed = true
-            case .both:
-                newConfig.presses.remove(at: idx)
-            }
-        } else {
-            newConfig.presses.append(BankerPress(hole: hole, opponentID: opponent, golferPressed: true))
+            return idx
+        }
+        newConfig.presses.append(BankerPress(hole: hole, opponentID: opponent))
+        return newConfig.presses.count - 1
+    }
+
+    private func toggleGolferPress(opponent: String) {
+        var newConfig = config
+        let idx = pressIndex(&newConfig, opponent: opponent)
+        newConfig.presses[idx].golferPressed.toggle()
+        push(newConfig)
+    }
+
+    /// Doubles (or un-doubles) every opponent's match on this hole at once.
+    private func toggleBankerPress() {
+        var newConfig = config
+        let turningOn = !isBankerPressed
+        for opponent in opponents {
+            let idx = pressIndex(&newConfig, opponent: opponent)
+            newConfig.presses[idx].bankerPressed = turningOn
         }
         push(newConfig)
     }

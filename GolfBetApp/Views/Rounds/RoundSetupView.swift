@@ -327,7 +327,7 @@ struct BankerDraft {
     /// banker's per-hole max and each golfer's own price — are set live,
     /// hole by hole, from the scorecard rather than here.
     var minimumBet: Double = 1
-    var useNetScore = false
+    var useNetScore = true
     var autoDoubleOnBirdie = false
 }
 
