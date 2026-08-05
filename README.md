@@ -119,9 +119,13 @@ throughout:
   (1 vs. best ball of the other 3, for a configurable multiplier). Money
   moves pairwise between every winner and loser on the hole.
 - **Banker** — the banker role rotates every hole; the banker plays a
-  separate 1-on-1 match against each other player that hole (can double
-  the bet), so they can win against one opponent and lose to another on
-  the same hole.
+  separate 1-on-1 match against each other player that hole, so they can
+  win against one opponent and lose to another on the same hole. Each
+  golfer sets their own price (never below the round's agreed minimum
+  bet), either side of a given match can press to double it, and if both
+  sides press it quadruples — the banker can cap how high any one match
+  is allowed to escalate. A round-level toggle auto-doubles a match when
+  either player makes birdie or better.
 - **Vegas/Daytona** — two 2-player teams; each team's two scores combine
   into a two-digit number (better score first), lower number wins the
   difference in points. Includes an optional, off-by-default "flip" house

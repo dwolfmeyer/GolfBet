@@ -104,25 +104,67 @@ struct BankerHoleCard: View {
     @ObservedObject var roundService: RoundService
 
     private var banker: String { config.playerOrder[(hole - 1) % config.playerOrder.count] }
+    private var opponents: [String] { config.playerOrder.filter { $0 != banker } }
+
+    /// Amounts as actually computed by the engine (reflects presses, a
+    /// birdie auto-double, and the banker's cap) once the hole's scores
+    /// are in; falls back to the opponent's plain price before that.
+    private var computedAmounts: [String: Double] {
+        let outcomes = BankerEngine.compute(context: round.roundContext, config: config)
+            .holeResults.first { $0.hole == hole }?.outcomes ?? []
+        return Dictionary(uniqueKeysWithValues: outcomes.map { ($0.opponentID, $0.amount) })
+    }
 
     var body: some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 10) {
             Label("Banker: \(round.playerName(for: banker))", systemImage: "dollarsign.circle.fill")
-            Spacer()
-            Toggle(isOn: Binding(
-                get: { config.doubledHoles.contains(hole) },
-                set: { toggleDouble($0) }
-            )) {
-                Text("2x")
+                .font(.headline)
+            ForEach(opponents, id: \.self) { opponent in
+                opponentRow(opponent)
+                if opponent != opponents.last {
+                    Divider()
+                }
             }
-            .toggleStyle(.button)
         }
         .cardBackground()
     }
 
-    private func toggleDouble(_ isOn: Bool) {
+    private func opponentRow(_ opponent: String) -> some View {
+        let press = config.presses.first { $0.hole == hole && $0.opponentID == opponent }
+        let amount = computedAmounts[opponent] ?? config.price(for: opponent)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(round.playerName(for: opponent))
+                Spacer()
+                Text(amount, format: .currency(code: "USD")).font(.subheadline.bold())
+            }
+            HStack(spacing: 8) {
+                Toggle("Golfer Press", isOn: Binding(
+                    get: { press?.golferPressed ?? false },
+                    set: { _ in togglePress(opponent: opponent, golfer: true) }
+                ))
+                .toggleStyle(.button)
+                .font(.caption)
+
+                Toggle("Banker Press", isOn: Binding(
+                    get: { press?.bankerPressed ?? false },
+                    set: { _ in togglePress(opponent: opponent, golfer: false) }
+                ))
+                .toggleStyle(.button)
+                .font(.caption)
+            }
+        }
+    }
+
+    private func togglePress(opponent: String, golfer: Bool) {
         var newConfig = config
-        if isOn { newConfig.doubledHoles.insert(hole) } else { newConfig.doubledHoles.remove(hole) }
+        if let idx = newConfig.presses.firstIndex(where: { $0.hole == hole && $0.opponentID == opponent }) {
+            if golfer { newConfig.presses[idx].golferPressed.toggle() } else { newConfig.presses[idx].bankerPressed.toggle() }
+        } else {
+            var press = BankerPress(hole: hole, opponentID: opponent)
+            if golfer { press.golferPressed = true } else { press.bankerPressed = true }
+            newConfig.presses.append(press)
+        }
         var updated = instance
         updated.bankerConfig = newConfig
         Task {

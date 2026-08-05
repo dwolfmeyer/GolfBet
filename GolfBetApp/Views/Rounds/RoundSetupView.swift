@@ -169,7 +169,7 @@ struct RoundSetupView: View {
                 if orderedPlayerIDs.count < 3 {
                     Text("Banker needs at least 3 players selected.").font(.caption).foregroundStyle(.orange)
                 } else {
-                    BankerConfigView(draft: $bankerDraft)
+                    BankerConfigView(draft: $bankerDraft, playerIDs: orderedPlayerIDs, nameFor: nameFor)
                 }
             }
             if selectedGameTypes.contains(.vegas) {
@@ -241,8 +241,11 @@ struct RoundSetupView: View {
         if selectedGameTypes.contains(.banker), orderedPlayerIDs.count >= 3 {
             games.append(GameInstance(bankerConfig: BankerConfig(
                 playerOrder: orderedPlayerIDs,
-                baseBet: bankerDraft.baseBet,
-                useNetScore: bankerDraft.useNetScore
+                minimumBet: bankerDraft.minimumBet,
+                playerBets: bankerDraft.playerPrices,
+                bankerMaxBet: bankerDraft.maxBet > 0 ? bankerDraft.maxBet : nil,
+                useNetScore: bankerDraft.useNetScore,
+                autoDoubleOnBirdie: bankerDraft.autoDoubleOnBirdie
             )))
         }
         if selectedGameTypes.contains(.vegas), orderedPlayerIDs.count == 4 {
@@ -303,8 +306,17 @@ struct WolfDraft {
 }
 
 struct BankerDraft {
-    var baseBet: Double = 2
+    var minimumBet: Double = 1
+    var playerPrices: [String: Double] = [:]
+    /// 0 means "no cap" — kept as a plain Double so the form doesn't need
+    /// an Optional-binding control; converted to `nil` at submit time.
+    var maxBet: Double = 0
     var useNetScore = false
+    var autoDoubleOnBirdie = false
+
+    func price(for playerID: String) -> Double {
+        max(playerPrices[playerID] ?? minimumBet, minimumBet)
+    }
 }
 
 struct VegasDraft {
@@ -361,11 +373,28 @@ private struct WolfConfigView: View {
 
 private struct BankerConfigView: View {
     @Binding var draft: BankerDraft
+    let playerIDs: [String]
+    let nameFor: (String) -> String
+
     var body: some View {
         Group {
-            CurrencyField("Base bet", value: $draft.baseBet)
+            CurrencyField("Minimum bet", value: $draft.minimumBet)
+            CurrencyField("Banker's max bet (0 = no cap)", value: $draft.maxBet)
             Toggle("Use net score (handicap)", isOn: $draft.useNetScore)
+            Toggle("Auto-double on birdie", isOn: $draft.autoDoubleOnBirdie)
+
+            Text("Each golfer's price").font(.caption).foregroundStyle(.secondary)
+            ForEach(playerIDs, id: \.self) { id in
+                CurrencyField(nameFor(id), value: priceBinding(for: id))
+            }
         }
+    }
+
+    private func priceBinding(for id: String) -> Binding<Double> {
+        Binding(
+            get: { draft.price(for: id) },
+            set: { draft.playerPrices[id] = $0 }
+        )
     }
 }
 
