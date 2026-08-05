@@ -144,8 +144,12 @@ throughout:
 - **Banker** — hole 1's banker is picked by hand (a dropdown right on that
   hole's scorecard card); every hole after that, the bank passes to
   whoever had the single outright lowest score on the *previous* hole. A
-  tie never changes the banker — that holds whether the outgoing banker
-  was in the tie or not. The banker plays a separate 1-on-1 match against
+  tie is resolved two ways: if the outgoing banker was one of the tied
+  players, they keep the role outright; otherwise (a group of non-bankers
+  tied and beat the banker), it goes to whichever of them had the better
+  score on the hole before that — e.g. Dave banks hole 3 and loses it to
+  Joe and Sam tying at 4; Joe shot a 4 on hole 2 and Sam a 5, so Joe banks
+  hole 4. The banker plays a separate 1-on-1 match against
   each other player that hole, so they can win against one opponent and
   lose to another on the same hole. Pricing
   is per hole, not fixed for the round: each golfer sets their own price

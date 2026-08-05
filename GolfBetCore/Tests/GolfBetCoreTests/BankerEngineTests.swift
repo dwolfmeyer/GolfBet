@@ -34,16 +34,44 @@ final class BankerEngineTests: XCTestCase {
         XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[2], "p1")
     }
 
-    func testTieKeepsBankerWhenBankerWasNotInTheTie() {
+    /// When a tied group beats the banker with no earlier hole available
+    /// to break the tie between them, it falls to whoever comes first in
+    /// playerOrder among the tied players (not to the ousted banker).
+    func testTieAmongNonBankersWithNoPriorHoleFallsBackToFirstTiedPlayer() {
         let ids = ["p1", "p2", "p3"]
         let players = makePlayers(ids)
         let context = RoundContext(course: makeCourse(holeCount: 2), players: players, strokes: makeStrokes(["p1": [4], "p2": [4], "p3": [6]]))
         let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "p3")
 
-        // Same tie between p1 and p2, but this time p3 (the outgoing
-        // banker) wasn't part of it. The role still doesn't transfer to
-        // anyone in the tie, so it stays with p3.
-        XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[2], "p3")
+        // p1 and p2 tie for low on hole 1, beating p3 (the outgoing
+        // banker) outright. There's no hole 0 to break their tie, so it
+        // falls to p1 (first of the tied pair in playerOrder).
+        XCTAssertEqual(BankerEngine.bankerSequence(context: context, config: config)[2], "p1")
+    }
+
+    /// The exact worked example: Dave banks hole 3 and loses it to Joe and
+    /// Sam tying each other. Joe shot a 4 on hole 2, Sam a 5 — Joe's
+    /// better hole 2 wins him the bank for hole 4.
+    func testTieAmongNonBankersResolvesByTheirOwnPreviousHole() {
+        let ids = ["dave", "joe", "sam"]
+        let players = makePlayers(ids)
+        let context = RoundContext(
+            course: makeCourse(holeCount: 4),
+            players: players,
+            strokes: makeStrokes([
+                "dave": [3, 2, 6], // wins holes 1 and 2 outright, so banks holes 2 and 3
+                "joe": [5, 4, 4],
+                "sam": [6, 5, 4],
+            ])
+        )
+        let config = BankerConfig(playerOrder: ids, firstHoleBankerID: "dave")
+
+        let sequence = BankerEngine.bankerSequence(context: context, config: config)
+        XCTAssertEqual(sequence[2], "dave")
+        XCTAssertEqual(sequence[3], "dave")
+        // Hole 3: joe and sam tie at 4, both beating dave's 6. Break the
+        // tie with hole 2: joe shot 4, sam shot 5 -> joe banks hole 4.
+        XCTAssertEqual(sequence[4], "joe")
     }
 
     func testBankerSequenceStopsAtUndeterminedHole() {

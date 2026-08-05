@@ -120,16 +120,22 @@ public enum BankerEngine {
     /// Who banks each hole. Hole 1 is `config.firstHoleBankerID` (or the
     /// first player, if that was never set — there's no previous hole to
     /// derive it from). After that, the banker for a hole is whoever had
-    /// the single lowest gross score on the *previous* hole. A tie leaves
-    /// the banker unchanged — that holds whether or not the outgoing
-    /// banker was one of the tied players: if they were, they keep the
-    /// role outright; if they weren't, the role still doesn't transfer to
-    /// anyone in the tie (nobody in it beat the reigning banker's
-    /// standing), so it reverts to whoever last won a hole outright.
-    /// Those are the same outcome, so a tie simply never changes the
-    /// banker. Only includes holes that can currently be determined —
-    /// stops once it reaches a hole whose previous hole isn't fully
-    /// scored yet.
+    /// the single lowest gross score on the *previous* hole.
+    ///
+    /// A tie for lowest is resolved two ways:
+    /// - If the outgoing banker was one of the tied players, they keep the
+    ///   role outright — a tie can't cost them the bank.
+    /// - Otherwise (a group of non-bankers tied *and* beat the banker),
+    ///   the role goes to whichever of those tied players had the better
+    ///   (lower) score on the hole before that, looking back another hole
+    ///   at a time until the tie among just that group breaks. E.g. Dave
+    ///   banks hole 3 and loses it to Joe and Sam tying at 4; Joe shot a 4
+    ///   on hole 2 and Sam a 5, so Joe banks hole 4. If it's still tied
+    ///   after running out of earlier holes to check, it falls to
+    ///   whichever of them comes first in `playerOrder`.
+    ///
+    /// Only includes holes that can currently be determined — stops once
+    /// it reaches a hole whose previous hole isn't fully scored yet.
     public static func bankerSequence(context: RoundContext, config: BankerConfig) -> [Int: String] {
         guard !config.playerOrder.isEmpty else { return [:] }
         let holeNumbers = context.course.holes.map(\.number).sorted()
@@ -145,13 +151,36 @@ public enum BankerEngine {
             guard complete.contains(previous) else { break }
             let scores = config.playerOrder.map { (id: $0, score: context.grossStrokes(player: $0, hole: previous)!) }
             let minScore = scores.map(\.score).min()!
-            let lowest = scores.filter { $0.score == minScore }
+            let lowest = scores.filter { $0.score == minScore }.map(\.id)
+
             if lowest.count == 1 {
-                current = lowest[0].id
+                current = lowest[0]
+            } else if !lowest.contains(current) {
+                current = resolveTie(among: lowest, tiedOnHole: previous, context: context)
             }
+            // else: the banker was part of the tie, so they stay — no change.
             result[hole] = current
         }
         return result
+    }
+
+    /// Breaks a tie among `players` (who all matched the lowest score on
+    /// `tiedOnHole`) by comparing just their own scores on the hole
+    /// before that, and the hole before that, until one of them comes out
+    /// ahead. Falls back to the first of `players` (in `playerOrder`
+    /// order) if it's still tied once there are no more holes to check.
+    private static func resolveTie(among players: [String], tiedOnHole: Int, context: RoundContext) -> String {
+        var candidates = players
+        var checkHole = tiedOnHole - 1
+        while candidates.count > 1, checkHole >= 1 {
+            let scores = candidates.compactMap { id in
+                context.grossStrokes(player: id, hole: checkHole).map { (id: id, score: $0) }
+            }
+            guard scores.count == candidates.count, let minScore = scores.map(\.score).min() else { break }
+            candidates = scores.filter { $0.score == minScore }.map(\.id)
+            checkHole -= 1
+        }
+        return candidates.first ?? players[0]
     }
 
     public static func compute(context: RoundContext, config: BankerConfig) -> BankerResult {
