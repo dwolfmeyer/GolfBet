@@ -30,6 +30,12 @@ targets:
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         ITSAppUsesNonExemptEncryption: false
+        # Injected at build time from Secrets.xcconfig (git-ignored) — see
+        # README for setup. Never hardcode the key itself here.
+        GolfCourseAPIKey: "$(GOLF_COURSE_API_KEY)"
+    configFiles:
+      Debug: GolfBetApp/Resources/Secrets.xcconfig
+      Release: GolfBetApp/Resources/Secrets.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.golfbet.app

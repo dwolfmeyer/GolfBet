@@ -105,66 +105,139 @@ struct BankerHoleCard: View {
 
     private var banker: String { config.playerOrder[(hole - 1) % config.playerOrder.count] }
     private var opponents: [String] { config.playerOrder.filter { $0 != banker } }
-
-    /// Amounts as actually computed by the engine (reflects presses, a
-    /// birdie auto-double, and the banker's cap) once the hole's scores
-    /// are in; falls back to the opponent's plain price before that.
-    private var computedAmounts: [String: Double] {
-        let outcomes = BankerEngine.compute(context: round.roundContext, config: config)
-            .holeResults.first { $0.hole == hole }?.outcomes ?? []
-        return Dictionary(uniqueKeysWithValues: outcomes.map { ($0.opponentID, $0.amount) })
-    }
+    private var holeStrokeIndex: Int? { round.holes.first { $0.number == hole }?.strokeIndex }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Banker: \(round.playerName(for: banker))", systemImage: "dollarsign.circle.fill")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Banker: \(round.playerName(for: banker))", systemImage: "dollarsign.circle.fill")
+                    .font(.headline)
+                Spacer()
+                HStack(spacing: 4) {
+                    Text("Max").font(.caption).foregroundStyle(.secondary)
+                    TextField("0", value: maxBetBinding(), format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 40)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                }
+            }
             ForEach(opponents, id: \.self) { opponent in
                 opponentRow(opponent)
-                if opponent != opponents.last {
-                    Divider()
-                }
             }
         }
         .cardBackground()
     }
 
+    /// One quick-update line per opponent: name (+ a pop dot if either
+    /// player gets a match-play stroke here), their editable bet for this
+    /// hole, and a press button that cycles none -> golfer press (2x) ->
+    /// both pressed (4x) -> none.
     private func opponentRow(_ opponent: String) -> some View {
         let press = config.presses.first { $0.hole == hole && $0.opponentID == opponent }
-        let amount = computedAmounts[opponent] ?? config.price(for: opponent)
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(round.playerName(for: opponent))
-                Spacer()
-                Text(amount, format: .currency(code: "USD")).font(.subheadline.bold())
-            }
-            HStack(spacing: 8) {
-                Toggle("Golfer Press", isOn: Binding(
-                    get: { press?.golferPressed ?? false },
-                    set: { _ in togglePress(opponent: opponent, golfer: true) }
-                ))
-                .toggleStyle(.button)
+        let state = pressState(press)
+        return HStack(spacing: 8) {
+            strokeBadge(for: opponent)
+            Text(round.playerName(for: opponent))
+                .lineLimit(1)
+            Spacer()
+            TextField("", value: betBinding(for: opponent), format: .number)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 46)
+                .textFieldStyle(.roundedBorder)
+            Button(state.label) { cyclePress(opponent: opponent) }
+                .buttonStyle(.bordered)
+                .tint(state.tint)
                 .font(.caption)
+        }
+    }
 
-                Toggle("Banker Press", isOn: Binding(
-                    get: { press?.bankerPressed ?? false },
-                    set: { _ in togglePress(opponent: opponent, golfer: false) }
-                ))
-                .toggleStyle(.button)
-                .font(.caption)
+    @ViewBuilder
+    private func strokeBadge(for opponent: String) -> some View {
+        if config.useNetScore, let strokeIndex = holeStrokeIndex,
+           let bankerPlayer = round.players.first(where: { $0.id == banker }),
+           let opponentPlayer = round.players.first(where: { $0.id == opponent }),
+           let advantage = BankerEngine.strokeAdvantage(banker: bankerPlayer, opponent: opponentPlayer, holeStrokeIndex: strokeIndex) {
+            if advantage == opponent {
+                Circle().fill(.pink).frame(width: 7, height: 7)
+            } else {
+                Text("B+1").font(.caption2.bold()).foregroundStyle(.pink)
             }
         }
     }
 
-    private func togglePress(opponent: String, golfer: Bool) {
+    private enum PressState {
+        case none, golfer, both
+
+        var label: String {
+            switch self {
+            case .none: return "Press"
+            case .golfer: return "2x"
+            case .both: return "4x"
+            }
+        }
+        var tint: Color {
+            switch self {
+            case .none: return .secondary
+            case .golfer: return .orange
+            case .both: return .red
+            }
+        }
+    }
+
+    private func pressState(_ press: BankerPress?) -> PressState {
+        guard let press else { return .none }
+        if press.golferPressed && press.bankerPressed { return .both }
+        if press.golferPressed || press.bankerPressed { return .golfer }
+        return .none
+    }
+
+    private func maxBetBinding() -> Binding<Double> {
+        Binding(
+            get: { config.maxBet(hole: hole) ?? 0 },
+            set: { newValue in
+                var newConfig = config
+                if newValue > 0 {
+                    newConfig.holeMaxBets[BankerConfig.holeMaxKey(hole: hole)] = newValue
+                } else {
+                    newConfig.holeMaxBets.removeValue(forKey: BankerConfig.holeMaxKey(hole: hole))
+                }
+                push(newConfig)
+            }
+        )
+    }
+
+    private func betBinding(for opponent: String) -> Binding<Double> {
+        Binding(
+            get: { config.price(hole: hole, playerID: opponent) },
+            set: { newValue in
+                var newConfig = config
+                newConfig.holeBets[BankerConfig.holeBetKey(hole: hole, playerID: opponent)] = newValue
+                push(newConfig)
+            }
+        )
+    }
+
+    private func cyclePress(opponent: String) {
         var newConfig = config
         if let idx = newConfig.presses.firstIndex(where: { $0.hole == hole && $0.opponentID == opponent }) {
-            if golfer { newConfig.presses[idx].golferPressed.toggle() } else { newConfig.presses[idx].bankerPressed.toggle() }
+            switch pressState(newConfig.presses[idx]) {
+            case .none:
+                newConfig.presses[idx].golferPressed = true
+            case .golfer:
+                newConfig.presses[idx].bankerPressed = true
+            case .both:
+                newConfig.presses.remove(at: idx)
+            }
         } else {
-            var press = BankerPress(hole: hole, opponentID: opponent)
-            if golfer { press.golferPressed = true } else { press.bankerPressed = true }
-            newConfig.presses.append(press)
+            newConfig.presses.append(BankerPress(hole: hole, opponentID: opponent, golferPressed: true))
         }
+        push(newConfig)
+    }
+
+    private func push(_ newConfig: BankerConfig) {
         var updated = instance
         updated.bankerConfig = newConfig
         Task {

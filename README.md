@@ -26,10 +26,12 @@ GolfBet/
 ├── GolfBetApp/            SwiftUI app target
 │   ├── App/                App entry point, Firebase bootstrap
 │   ├── Models/             Firestore document models
-│   ├── Services/           AuthService, GroupService, RoundService
+│   ├── Services/           AuthService, GroupService, RoundService,
+│   │                        GolfCourseAPIService (real course import)
 │   ├── Views/               Auth, Groups, Rounds (setup/scorecard/
 │   │                        leaderboard/settlement), Profile
-│   └── Resources/           Assets.xcassets, Info.plist, GoogleService-Info.plist (you add this)
+│   └── Resources/           Assets.xcassets, Info.plist,
+│                            GoogleService-Info.plist + Secrets.xcconfig (you add these)
 ├── project.yml             XcodeGen project definition
 └── firestore.rules
 ```
@@ -91,7 +93,28 @@ firebase deploy --only firestore:rules
 The rules restrict every group and round to its member UIDs, and restrict
 user profile writes to the signed-in user's own document.
 
-### 4. Generate and open the Xcode project
+### 4. Add a golfcourseapi.com key (optional, for real course import)
+
+Round setup can pull a real course's name, holes, par, and stroke index
+from [golfcourseapi.com](https://www.golfcourseapi.com) instead of you
+typing a scorecard in by hand. The key is never hardcoded — it's injected
+at build time from a git-ignored xcconfig file:
+
+```bash
+cp GolfBetApp/Resources/Secrets.xcconfig.example GolfBetApp/Resources/Secrets.xcconfig
+# then edit Secrets.xcconfig and set GOLF_COURSE_API_KEY to your real key
+```
+
+`xcodegen generate` will fail if `Secrets.xcconfig` doesn't exist at all —
+if you don't want this feature, copy the example as-is and leave the
+placeholder value; "Import Real Course" will just show an error instead of
+results. This repo's dev environment couldn't reach the live API to verify
+the exact response shape, so `GolfCourseAPIModels.swift` decodes a hole's
+stroke index somewhat defensively (tries `handicap`, `hcp`, `index`, and
+`stroke_index`); if a real response doesn't decode, that's the first place
+to check.
+
+### 5. Generate and open the Xcode project
 
 ```bash
 xcodegen generate
@@ -120,12 +143,20 @@ throughout:
   moves pairwise between every winner and loser on the hole.
 - **Banker** — the banker role rotates every hole; the banker plays a
   separate 1-on-1 match against each other player that hole, so they can
-  win against one opponent and lose to another on the same hole. Each
-  golfer sets their own price (never below the round's agreed minimum
-  bet), either side of a given match can press to double it, and if both
-  sides press it quadruples — the banker can cap how high any one match
-  is allowed to escalate. A round-level toggle auto-doubles a match when
-  either player makes birdie or better.
+  win against one opponent and lose to another on the same hole. Pricing
+  is per hole, not fixed for the round: each golfer sets their own price
+  for their match that hole (never below the round's agreed minimum bet),
+  and the banker can propose a max for the hole. Either side of a match
+  can press to double it; if both press it quadruples — the banker's own
+  press always applies on top of their own cap (they can choose to press
+  past a number they set). A round-level toggle auto-doubles a match when
+  either player makes birdie or better. When net scoring is on, strokes
+  are allocated match-play style: only the *difference* between the
+  banker's and that specific opponent's handicap matters for their
+  head-to-head match (e.g. a 19 playing a 15 gets a stroke on the 4
+  hardest holes by real stroke index), not either player's absolute
+  handicap — the scorecard shows a small indicator on whichever player
+  gets the stroke on the current hole.
 - **Vegas/Daytona** — two 2-player teams; each team's two scores combine
   into a two-digit number (better score first), lower number wins the
   difference in points. Includes an optional, off-by-default "flip" house

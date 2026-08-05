@@ -11,6 +11,10 @@ DerivedData/
 GoogleService-Info.plist
 GolfBetApp/Resources/GoogleService-Info.plist
 
+# API keys — every developer/environment gets its own. Never commit a real
+# one; Secrets.xcconfig.example is the committed template.
+GolfBetApp/Resources/Secrets.xcconfig
+
 # Swift Package Manager
 .build/
 .swiftpm/

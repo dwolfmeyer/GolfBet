@@ -21,16 +21,17 @@ public struct BankerConfig: Codable, Hashable, Sendable {
     /// Rotation order the banker role passes through, one hole at a time
     /// (wraps around for rounds longer than the player count).
     public var playerOrder: [String]
-    /// Floor every player's personal price is clamped to, agreed before
-    /// the round starts.
+    /// Floor every price is clamped to, agreed before the round starts.
     public var minimumBet: Double
-    /// Each player's own price for their individual match against the
-    /// banker, whenever they're not the one banking. Falls back to
-    /// `minimumBet` for a player with no entry.
-    public var playerBets: [String: Double]
-    /// Optional ceiling the banker sets on how high a single match's bet
-    /// can escalate via presses. `nil` means no cap.
-    public var bankerMaxBet: Double?
+    /// Each golfer's own price for their match against the banker on a
+    /// given hole, keyed by `"<hole>_<playerID>"`. Set live, hole by hole,
+    /// by the golfer themself. Falls back to `minimumBet`.
+    public var holeBets: [String: Double]
+    /// The banker's proposed ceiling for a hole (applies to every match on
+    /// that hole equally), keyed by `"<hole>"`. Bounds a golfer's own
+    /// price-and-press, but not the banker's own press or an auto-double —
+    /// the banker can always choose to press past their own number.
+    public var holeMaxBets: [String: Double]
     public var useNetScore: Bool
     /// If true, a hole where either player in a match makes birdie or
     /// better automatically doubles that match's bet.
@@ -42,24 +43,32 @@ public struct BankerConfig: Codable, Hashable, Sendable {
     public init(
         playerOrder: [String],
         minimumBet: Double = 1,
-        playerBets: [String: Double] = [:],
-        bankerMaxBet: Double? = nil,
+        holeBets: [String: Double] = [:],
+        holeMaxBets: [String: Double] = [:],
         useNetScore: Bool = false,
         autoDoubleOnBirdie: Bool = false,
         presses: [BankerPress] = []
     ) {
         self.playerOrder = playerOrder
         self.minimumBet = minimumBet
-        self.playerBets = playerBets
-        self.bankerMaxBet = bankerMaxBet
+        self.holeBets = holeBets
+        self.holeMaxBets = holeMaxBets
         self.useNetScore = useNetScore
         self.autoDoubleOnBirdie = autoDoubleOnBirdie
         self.presses = presses
     }
 
-    /// A player's personal price, floored to the round's minimum bet.
-    public func price(for playerID: String) -> Double {
-        max(playerBets[playerID] ?? minimumBet, minimumBet)
+    public static func holeBetKey(hole: Int, playerID: String) -> String { "\(hole)_\(playerID)" }
+    public static func holeMaxKey(hole: Int) -> String { "\(hole)" }
+
+    /// A golfer's own price for their match on this hole, floored to the
+    /// round's minimum bet.
+    public func price(hole: Int, playerID: String) -> Double {
+        max(holeBets[Self.holeBetKey(hole: hole, playerID: playerID)] ?? minimumBet, minimumBet)
+    }
+
+    public func maxBet(hole: Int) -> Double? {
+        holeMaxBets[Self.holeMaxKey(hole: hole)]
     }
 }
 
@@ -89,11 +98,17 @@ public struct BankerResult: Sendable {
 
 /// Banker: one player banks each hole (rotating through the group) and
 /// plays a separate 1-on-1 match against every other player for that hole.
-/// Each opponent wagers their own price (never below the round's minimum
-/// bet); either the opponent or the banker can press that specific match
-/// to double it, and if both press it quadruples. A birdie or better by
-/// either player in the match can also auto-double it. The banker can cap
-/// how high any single match is allowed to escalate.
+/// Each match is priced per hole — the golfer sets their own price (never
+/// below the round's minimum bet) and the banker can propose a ceiling for
+/// the hole. Either side can press their specific match to double it; if
+/// both press it quadruples, and the banker's own press always applies on
+/// top of their own cap. A birdie or better by either player in the match
+/// can also auto-double it.
+///
+/// When `useNetScore` is on, strokes are allocated match-play style: only
+/// the *difference* between the banker's and that specific opponent's
+/// course handicap matters for their head-to-head match, not either
+/// player's absolute handicap (see `matchPlayStrokes`).
 public enum BankerEngine {
     public static func compute(context: RoundContext, config: BankerConfig) -> BankerResult {
         guard config.playerOrder.count >= 2 else {
@@ -104,10 +119,14 @@ public enum BankerEngine {
         var holeResults: [BankerHoleResult] = []
         let completeHoles = context.completeHoles(for: config.playerOrder)
 
-        func score(_ playerID: String, hole: Int) -> Int? {
-            config.useNetScore
-                ? context.netStrokes(player: playerID, hole: hole)
-                : context.grossStrokes(player: playerID, hole: hole)
+        func matchScore(_ playerID: String, against opponentID: String, hole: Int) -> Int? {
+            guard let gross = context.grossStrokes(player: playerID, hole: hole) else { return nil }
+            guard config.useNetScore,
+                  let player = context.player(playerID),
+                  let opponent = context.player(opponentID),
+                  let strokeIndex = context.course.hole(hole)?.strokeIndex else { return gross }
+            let strokes = matchPlayStrokes(playerHandicap: player.courseHandicap, opponentHandicap: opponent.courseHandicap, holeStrokeIndex: strokeIndex)
+            return gross - strokes
         }
 
         func isBirdieOrBetter(_ playerID: String, hole: Int) -> Bool {
@@ -117,15 +136,15 @@ public enum BankerEngine {
         }
 
         func betAmount(banker: String, opponent: String, hole: Int) -> Double {
-            var amount = config.price(for: opponent)
+            var amount = config.price(hole: hole, playerID: opponent)
             let press = config.presses.first { $0.hole == hole && $0.opponentID == opponent }
             if press?.golferPressed == true { amount *= 2 }
+            if let cap = config.maxBet(hole: hole) {
+                amount = min(amount, cap)
+            }
             if press?.bankerPressed == true { amount *= 2 }
             if config.autoDoubleOnBirdie, isBirdieOrBetter(banker, hole: hole) || isBirdieOrBetter(opponent, hole: hole) {
                 amount *= 2
-            }
-            if let cap = config.bankerMaxBet {
-                amount = min(amount, cap)
             }
             return amount
         }
@@ -135,10 +154,10 @@ public enum BankerEngine {
             let banker = config.playerOrder[bankerIndex]
             let opponents = config.playerOrder.filter { $0 != banker }
 
-            guard let bankerScore = score(banker, hole: hole) else { continue }
             var outcomes: [BankerHoleOutcome] = []
             for opponent in opponents {
-                guard let opponentScore = score(opponent, hole: hole) else { continue }
+                guard let bankerScore = matchScore(banker, against: opponent, hole: hole),
+                      let opponentScore = matchScore(opponent, against: banker, hole: hole) else { continue }
                 let amount = betAmount(banker: banker, opponent: opponent, hole: hole)
                 if bankerScore < opponentScore {
                     net[banker, default: 0] += amount
@@ -152,10 +171,28 @@ public enum BankerEngine {
                     outcomes.append(BankerHoleOutcome(opponentID: opponent, result: .push, amount: amount))
                 }
             }
-            holeResults.append(BankerHoleResult(hole: hole, banker: banker, outcomes: outcomes))
+            if !outcomes.isEmpty {
+                holeResults.append(BankerHoleResult(hole: hole, banker: banker, outcomes: outcomes))
+            }
         }
 
         let payouts = config.playerOrder.map { PlayerMoneyResult(playerID: $0, amount: roundedCents(net[$0] ?? 0)) }
         return BankerResult(holeResults: holeResults, payouts: payouts)
+    }
+
+    /// Which player — if either — receives a match-play stroke on this
+    /// hole for this specific banker/opponent pairing, based on the gap
+    /// between their course handicaps and the hole's real stroke index.
+    /// Returns `nil` when neither does (handicaps equal, or the gap is
+    /// smaller than the hole's index). Purely a display helper — doesn't
+    /// require any strokes to be entered yet.
+    public static func strokeAdvantage(banker: RoundPlayer, opponent: RoundPlayer, holeStrokeIndex: Int) -> String? {
+        if matchPlayStrokes(playerHandicap: banker.courseHandicap, opponentHandicap: opponent.courseHandicap, holeStrokeIndex: holeStrokeIndex) > 0 {
+            return banker.id
+        }
+        if matchPlayStrokes(playerHandicap: opponent.courseHandicap, opponentHandicap: banker.courseHandicap, holeStrokeIndex: holeStrokeIndex) > 0 {
+            return opponent.id
+        }
+        return nil
     }
 }

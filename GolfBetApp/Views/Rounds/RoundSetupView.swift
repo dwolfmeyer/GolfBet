@@ -11,6 +11,7 @@ struct RoundSetupView: View {
     @State private var holeCount = 18
     @State private var holes: [HoleInfo] = CourseInfo.defaultCourse(holeCount: 18).holes
     @State private var isEditingCard = false
+    @State private var isPresentingCourseSearch = false
     @State private var playedAt = Date()
 
     // Players, kept as an ordered array (not a Set) so selection order can
@@ -54,21 +55,39 @@ struct RoundSetupView: View {
             }
         }
         .navigationTitle("New Round")
-        .onChange(of: holeCount) { newValue in
-            holes = CourseInfo.defaultCourse(holeCount: newValue).holes
-        }
         .navigationDestination(isPresented: $didCreateRound) {
             RoundDetailView(groupID: group.id ?? "", roundID: createdRoundID ?? "")
         }
+        .sheet(isPresented: $isPresentingCourseSearch) {
+            CourseSearchSheet(courseName: $courseName, holes: $holes, holeCount: $holeCount)
+        }
+    }
+
+    /// Only regenerates a placeholder scorecard when the *user* taps 9/18
+    /// directly — setting `holeCount` any other way (e.g. importing a real
+    /// course, which sets `holes` itself) must not clobber real data.
+    private var holeCountBinding: Binding<Int> {
+        Binding(
+            get: { holeCount },
+            set: { newValue in
+                holeCount = newValue
+                holes = CourseInfo.defaultCourse(holeCount: newValue).holes
+            }
+        )
     }
 
     // MARK: Course
 
     private var courseSection: some View {
         Section("Course") {
+            Button {
+                isPresentingCourseSearch = true
+            } label: {
+                Label("Import Real Course", systemImage: "magnifyingglass")
+            }
             TextField("Course name", text: $courseName)
             DatePicker("Date", selection: $playedAt, displayedComponents: .date)
-            Picker("Holes", selection: $holeCount) {
+            Picker("Holes", selection: holeCountBinding) {
                 Text("9").tag(9)
                 Text("18").tag(18)
             }
@@ -169,7 +188,7 @@ struct RoundSetupView: View {
                 if orderedPlayerIDs.count < 3 {
                     Text("Banker needs at least 3 players selected.").font(.caption).foregroundStyle(.orange)
                 } else {
-                    BankerConfigView(draft: $bankerDraft, playerIDs: orderedPlayerIDs, nameFor: nameFor)
+                    BankerConfigView(draft: $bankerDraft)
                 }
             }
             if selectedGameTypes.contains(.vegas) {
@@ -242,8 +261,6 @@ struct RoundSetupView: View {
             games.append(GameInstance(bankerConfig: BankerConfig(
                 playerOrder: orderedPlayerIDs,
                 minimumBet: bankerDraft.minimumBet,
-                playerBets: bankerDraft.playerPrices,
-                bankerMaxBet: bankerDraft.maxBet > 0 ? bankerDraft.maxBet : nil,
                 useNetScore: bankerDraft.useNetScore,
                 autoDoubleOnBirdie: bankerDraft.autoDoubleOnBirdie
             )))
@@ -306,17 +323,12 @@ struct WolfDraft {
 }
 
 struct BankerDraft {
+    /// Floor every hole's bet is clamped to. Actual bets — both the
+    /// banker's per-hole max and each golfer's own price — are set live,
+    /// hole by hole, from the scorecard rather than here.
     var minimumBet: Double = 1
-    var playerPrices: [String: Double] = [:]
-    /// 0 means "no cap" — kept as a plain Double so the form doesn't need
-    /// an Optional-binding control; converted to `nil` at submit time.
-    var maxBet: Double = 0
     var useNetScore = false
     var autoDoubleOnBirdie = false
-
-    func price(for playerID: String) -> Double {
-        max(playerPrices[playerID] ?? minimumBet, minimumBet)
-    }
 }
 
 struct VegasDraft {
@@ -373,28 +385,16 @@ private struct WolfConfigView: View {
 
 private struct BankerConfigView: View {
     @Binding var draft: BankerDraft
-    let playerIDs: [String]
-    let nameFor: (String) -> String
 
     var body: some View {
         Group {
             CurrencyField("Minimum bet", value: $draft.minimumBet)
-            CurrencyField("Banker's max bet (0 = no cap)", value: $draft.maxBet)
             Toggle("Use net score (handicap)", isOn: $draft.useNetScore)
             Toggle("Auto-double on birdie", isOn: $draft.autoDoubleOnBirdie)
-
-            Text("Each golfer's price").font(.caption).foregroundStyle(.secondary)
-            ForEach(playerIDs, id: \.self) { id in
-                CurrencyField(nameFor(id), value: priceBinding(for: id))
-            }
+            Text("The banker's max and each golfer's own price are set live, hole by hole, from the scorecard.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-    }
-
-    private func priceBinding(for id: String) -> Binding<Double> {
-        Binding(
-            get: { draft.price(for: id) },
-            set: { draft.playerPrices[id] = $0 }
-        )
     }
 }
 
